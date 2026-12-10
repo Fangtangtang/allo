@@ -581,6 +581,9 @@ public:
   bool visitOp(arith::IndexCastOp op) {
     return emitter.emitCast<arith::IndexCastOp>(op), true;
   }
+  bool visitOp(arith::IndexCastUIOp op) {
+    return emitter.emitCast<arith::IndexCastUIOp>(op), true;
+  }
   bool visitOp(arith::UIToFPOp op) {
     return emitter.emitCast<arith::UIToFPOp>(op), true;
   }
@@ -2077,9 +2080,9 @@ void allo::hls::VhlsModuleEmitter::emitSetBit(allo::SetIntBitOp op) {
 void allo::hls::VhlsModuleEmitter::emitGetSlice(allo::GetIntSliceOp op) {
   indent();
   Value result = op.getResult();
+  fixUnsignedType(result, op->hasAttr("unsigned"));
   emitValue(result);
   os << ";\n";
-  fixUnsignedType(result, op->hasAttr("unsigned"));
   // generate ap_int types
   indent();
   os << "ap_int<" << op.getNum().getType().getIntOrFloatBitWidth() << "> ";
