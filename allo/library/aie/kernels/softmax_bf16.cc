@@ -666,16 +666,19 @@ void online_softmax(bfloat16 attention_score[32][32],
   }
 }
 
-void softmax_bf16(const bfloat16 in[4][1024], bfloat16 out[4][1024]) {
-  const int SIZE = 1024;
+} // extern "C"
+
+template <int Width>
+static void softmax_rows(const bfloat16 in[4][Width], bfloat16 out[4][Width]) {
+  static_assert(Width % 16 == 0);
   for (size_t r = 0; r < 4; r++) {
     const bfloat16 *__restrict pIn = &in[r][0];
     bfloat16 *__restrict pExp =
         &out[r][0]; // Reusing output buffer to buffer intermediate exp results.
     bfloat16 *__restrict pOut = &out[r][0];
-    float accum_exp_val = exp_bf16<16>(SIZE, pIn, pExp);
+    float accum_exp_val = exp_bf16<16>(Width, pIn, pExp);
     bfloat16 accum_inv = compute_inv_as_bf16(accum_exp_val);
-    for (unsigned i = 0; i < SIZE / 16 + (SIZE % 16 != 0); i++)
+    for (unsigned i = 0; i < Width / 16; i++)
       chess_prepare_for_pipelining chess_loop_range(4, ) {
         aie::vector<bfloat16, 16> in_elems = aie::load_v<16>(pOut);
         aie::accum<accfloat, 16> out_vals = aie::mul(in_elems, accum_inv);
@@ -683,5 +686,27 @@ void softmax_bf16(const bfloat16 in[4][1024], bfloat16 out[4][1024]) {
         pOut += 16;
       }
   }
+}
+
+extern "C" {
+
+void softmax_bf16_64(const bfloat16 in[4][64], bfloat16 out[4][64]) {
+  softmax_rows(in, out);
+}
+
+void softmax_bf16_128(const bfloat16 in[4][128], bfloat16 out[4][128]) {
+  softmax_rows(in, out);
+}
+
+void softmax_bf16_256(const bfloat16 in[4][256], bfloat16 out[4][256]) {
+  softmax_rows(in, out);
+}
+
+void softmax_bf16_512(const bfloat16 in[4][512], bfloat16 out[4][512]) {
+  softmax_rows(in, out);
+}
+
+void softmax_bf16(const bfloat16 in[4][1024], bfloat16 out[4][1024]) {
+  softmax_rows(in, out);
 }
 }

@@ -105,3 +105,110 @@ Example
         print("MLIR_AIE_INSTALL_DIR unset. Skipping AIE backend test.")
 
 
+BF16 fusion experiments
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Run the full sweep from the repository root on an XRT-equipped AIE machine.
+The launcher activates the ``allo`` conda environment, runs the two native
+fused examples in separate directories, then builds and profiles the unfused
+implementations using the operands from those examples.
+
+.. code-block:: bash
+
+    bash examples/aie/profile_fusion.sh
+
+To choose the run directory, supply a new path as the sole argument. The default
+is a unique directory under ``examples/aie/build/``.
+
+.. code-block:: bash
+
+    bash examples/aie/profile_fusion.sh examples/aie/build/my-fusion-run
+
+Workloads and timing
+^^^^^^^^^^^^^^^^^^^^
+
+Each measured sample starts at the first kernel dispatch and ends when the
+last kernel completes. The first kernel's context, instructions and operands
+are ready before the timer starts. Compilation, xclbin registration, final
+result readback and file I/O are outside this interval.
+
+* **GEMM** computes two independent BF16 products with identical operands,
+  ``A[M, 768] @ B[768, 3072]``, at M = 128, 256, 512, 1024 and 2048. Each
+  size uses 200 warmup passes and 1,000 measured passes. The fused example
+  produces both outputs in one warmed dispatch. The fresh baseline runs the
+  first GEMM, synchronizes its output and copies it to host RAM. It then
+  creates a fresh context for GEMM 2, binds the kernel, allocates its buffers
+  and uploads the instructions and operands before launching it. The resident
+  baseline reuses one context and kernel for both launches. Before warmup it
+  allocates separate buffers for each GEMM and uploads both sets of operands.
+  Both unfused baselines time the same first output readback of
+  ``2 × M × 3072`` bytes per pair. GEMM 2 uses A and B again. Both products
+  are written to disk after timing.
+* **Attention** uses one head of width 64. Each size uses 20 warmup passes and
+  100 measured passes. Fused FlashAttention uses 32-token query and key/value
+  chunks and takes one warmed dispatch. All variants run at sequence lengths
+  N = 64, 128, 256, 512 and 1024. The sweep also measures fused attention at
+  N = 2048. The fresh baseline runs score GEMM, scaling, softmax and output
+  GEMM. At each of the three boundaries the host downloads one BF16
+  ``N × N`` matrix to RAM, creates the next context and uploads the matrix to
+  the consumer. This moves ``6 × N²`` bytes in each direction, or
+  ``12 × N²`` bytes per pass. The final GEMM also receives V as an original
+  operand. The resident control preloads all four contexts and V, runs the
+  same stages in order and keeps their intermediate buffers on the device.
+
+These byte counts describe the logical BF16 payload. The fresh baselines
+include the first launch on each newly created downstream context. The phase
+CSVs separate downstream context creation and kernel binding, preparation of
+instructions and buffers (including original input uploads), handoff transfers,
+execution, and residual host time. For resident GEMM the setup and preparation
+phases are zero inside the measured pair. Comparing its execution time with
+the fresh baseline also captures the effect of warming the second dispatch.
+For fresh attention the transfer phase covers the three intermediate round
+trips.
+
+Running the native examples directly
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The native scripts create projects in their working directory and print a
+per-size mean. To reproduce the fused measurement by itself, start in the
+repository root and use clean working directories. Each script sets its own
+compiler flags. The following commands match the launcher's environment.
+
+.. code-block:: bash
+
+    conda activate allo
+    repo=$PWD
+    run_dir=$(mktemp -d)
+    mkdir "$run_dir/gemm" "$run_dir/attention"
+    unset FACTOR COALESCE_MORE FORCE_UNROLL_INDEX ALLO_EXTERNAL_KERNEL_DIR
+    unset ENABLE_AGGRESSIVE_PORT_UTILIZATION_PATCH
+    export NPU2=${NPU2:-0}
+    (cd "$run_dir/gemm" && python -u "$repo/examples/aie/multi_gemm.py")
+    (cd "$run_dir/attention" && python -u "$repo/examples/aie/attention.py")
+
+Both examples enable ``ENABLE_AGGRESSIVE_PORT_UTILIZATION_PATCH=1``. GEMM sets
+``FACTOR=2``. Attention sets ``COALESCE_MORE=1`` and ``FORCE_UNROLL_INDEX=0``
+and points ``ALLO_EXTERNAL_KERNEL_DIR`` at ``allo/library/aie/kernels/``.
+The native hosts report the arithmetic mean launch-to-completion time in
+microseconds for a resident context with preloaded operands.
+
+Results and recovery
+^^^^^^^^^^^^^^^^^^^^
+
+The run directory contains ``summary.csv``, ``gemm.png``, ``attention.png`` and
+``manifest.json``. Calculate a speedup at a shared size by dividing the
+unfused arithmetic mean by the fused arithmetic mean. A ratio above one
+means the fused implementation completed sooner. The fused-only attention
+point at 2048 has no measured speedup.
+
+The native fused measurements and build output are in
+``<workload>/fused/host.log``. Baseline samples are in
+``<workload>/<variant>/<size>/timings.csv``, with one row per measured pass
+and integer durations in nanoseconds. After both native runs succeed, the
+remaining steps can be run again from the repository root using their saved
+logs and projects.
+
+.. code-block:: bash
+
+    conda activate allo
+    python examples/aie/profile_fusion.py examples/aie/build/my-fusion-run

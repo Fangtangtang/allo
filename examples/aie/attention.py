@@ -74,7 +74,6 @@ def flash_attention(Q, K, V, chunk_size=32):
 def _test_flash_attention(
     SEQ_LEN, HEAD_DIM, Q_tile_size, q_chunk_size=32, kv_chunk_size=32
 ):
-
     top, mapping_primitives_ = FA(
         SEQ_LEN, HEAD_DIM, Q_tile_size, q_chunk_size, kv_chunk_size
     )
@@ -87,9 +86,10 @@ def _test_flash_attention(
         warmup=20,
         num_iters=100,
     )
-    Q = np.random.randn(Q_tile_size, HEAD_DIM)
-    K = np.random.randn(SEQ_LEN, HEAD_DIM)
-    V = np.random.randn(SEQ_LEN, HEAD_DIM)
+    rng = np.random.RandomState(42)
+    Q = rng.randn(Q_tile_size, HEAD_DIM)
+    K = rng.randn(SEQ_LEN, HEAD_DIM)
+    V = rng.randn(SEQ_LEN, HEAD_DIM)
     Q_ = Q.astype(np_bfloat16)
     K_ = K.astype(np_bfloat16)
     V_ = V.astype(np_bfloat16)
@@ -120,6 +120,7 @@ if __name__ == "__main__":
 
     seq_len_list = [64, 128, 256, 512, 1024, 2048]
     for seq_len in seq_len_list:
+        print(f"Fusion benchmark: attention {seq_len}", flush=True)
         _test_flash_attention(seq_len, 64, seq_len, q_chunk_size=32, kv_chunk_size=32)
 
     del os.environ["ALLO_EXTERNAL_KERNEL_DIR"]

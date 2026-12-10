@@ -10,21 +10,33 @@ from ml_dtypes import bfloat16 as np_bfloat16
 from allo.backend.aie import is_available
 
 
-def test_pingpong_gemm(M, N, K, Pm, Pn, Pk, TyI, TyO):
+def build_gemm_project(M, N, K, Pm, Pn, Pk, TyI, TyO, project, *, profile=False):
+    """Compile a standalone AIE GEMM project and return its callable module."""
     assert TyI == TyO or TyI is int4
     top, mapping_primitives = GEMM(M, N, K, Pm, Pn, Pk, TyI, TyO)
-
-    if is_available():
-        os.environ["ENABLE_AGGRESSIVE_PORT_UTILIZATION_PATCH"] = "1"
-        mod = df.build(
+    port_flag = "ENABLE_AGGRESSIVE_PORT_UTILIZATION_PATCH"
+    previous = os.environ.get(port_flag)
+    os.environ[port_flag] = "1"
+    try:
+        return df.build(
             top,
-            project="top.prj",
+            project=project,
             target="aie",
             mapping_primitives=mapping_primitives,
-            profile=True,
+            profile=profile,
             warmup=200,
             num_iters=1000,
         )
+    finally:
+        if previous is None:
+            os.environ.pop(port_flag, None)
+        else:
+            os.environ[port_flag] = previous
+
+
+def test_pingpong_gemm(M, N, K, Pm, Pn, Pk, TyI, TyO):
+    if is_available():
+        mod = build_gemm_project(M, N, K, Pm, Pn, Pk, TyI, TyO, "top.prj", profile=True)
         if TyI is bfloat16:
             A = (np.random.random((M, K)) * 0.1).astype(np_bfloat16)
             B = (np.random.random((K, N)) * 0.1).astype(np_bfloat16)
@@ -47,7 +59,6 @@ def test_pingpong_gemm(M, N, K, Pm, Pn, Pk, TyI, TyO):
         else:
             np.testing.assert_allclose(C, A @ B, atol=1e-5)
         print("PASSED!")
-        del os.environ["ENABLE_AGGRESSIVE_PORT_UTILIZATION_PATCH"]
     else:
         print("MLIR_AIE_INSTALL_DIR unset. Skipping AIE backend test.")
 
