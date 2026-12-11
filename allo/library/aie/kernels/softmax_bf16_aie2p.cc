@@ -9,6 +9,8 @@
 
 constexpr int VEC_LEN = 32;
 
+// As a standalone exponential, exp_vector can have large relative errors on XDNA2.
+// For example, exp(64) measured 20.5% low and exp(-64) 25.6% high.
 static inline aie::vector<bfloat16, VEC_LEN>
 exp_vector(aie::vector<bfloat16, VEC_LEN> input) {
   // Two positive BF16 terms preserve precision and keep -inf negative.

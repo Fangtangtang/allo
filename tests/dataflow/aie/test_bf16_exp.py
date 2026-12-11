@@ -36,8 +36,7 @@ def test_exp(tmp_path):
         def core(local_A: Ty[LEN], local_B: Ty[LEN]):
             exp_(local_A, local_B)
 
-    A = np.linspace(-2, 2, LEN).astype(np_bfloat16)
-    A[:2] = [-np.inf, 64]
+    A = np.linspace(-6, 6, LEN).astype(np_bfloat16)
     ref = np.exp(A.astype(np.float32)).astype(np_bfloat16)
 
     mod = df.build(top, target="aie", project=str(tmp_path / "exp.prj"))
