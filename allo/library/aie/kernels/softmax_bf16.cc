@@ -4,6 +4,8 @@
  */
 
 #include <aie_api/aie.hpp>
+#include <algorithm>
+#include <limits>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -464,15 +466,11 @@ float exp_bf16(int num_elems, VecIteratorIn &in, VecIteratorOut &out) {
   aie::accum<accfloat, VecLen> exp_val;
 
   auto input_max = in;
-  uint16 neg_infinity = (uint16)0xff80;
-  bfloat16 *bf_neg_infinity = (bfloat16 *)&neg_infinity;
-  aie::vector<bfloat16, VecLen> max_vec =
-      aie::broadcast<bfloat16, VecLen>((*bf_neg_infinity));
-  aie::vector<bfloat16, VecLen> temp;
-  for (int i = 0; i < elem_iters; i++)
+  auto max_vec = aie::load_v<VecLen>(input_max);
+  for (int i = 1; i < elem_iters; i++)
     chess_prepare_for_pipelining chess_loop_range(4, ) {
-      temp = aie::load_v<VecLen>(input_max);
-      max_vec = aie::max(max_vec, temp);
+      input_max += VecLen;
+      max_vec = aie::max(max_vec, aie::load_v<VecLen>(input_max));
     }
   max_value = aie::reduce_max(max_vec);
   max_bfloat16 = aie::broadcast<bfloat16, VecLen>(max_value);
@@ -613,55 +611,13 @@ void init_softmax(bfloat16 *__restrict max_logit,
   }
 }
 
-// Numerically-stable 1D softmax of length N.
-//  Pass 1: m = max_i x_i
-//  Pass 2: write (x_i - m) into the output buffer (buffer intermediate results)
-//  Pass 3: in-place LUT-based exp via fa_exp_bf16, returning S = sum exp.
-//  Pass 4: y_i = exp_i / S.
 template <int N>
-void softmax_simple_bf16(bfloat16 *__restrict input_vector,
+void softmax_simple_bf16(const bfloat16 *__restrict input_vector,
                          bfloat16 *__restrict output_vector) {
   constexpr int VecLen = 16;
-  static_assert(N % VecLen == 0);
-
-  // Pass 1: global max of the input.
-  uint16 neg_inf_u16 = (uint16)0xff80;
-  bfloat16 *bf_neg_inf = (bfloat16 *)&neg_inf_u16;
-  aie::vector<bfloat16, VecLen> max_vec =
-      aie::broadcast<bfloat16, VecLen>(*bf_neg_inf);
-  bfloat16 *pScan = input_vector;
-  for (int i = 0; i < N / VecLen; i++)
-    chess_prepare_for_pipelining chess_loop_range(4, ) {
-      aie::vector<bfloat16, VecLen> v = aie::load_v<VecLen>(pScan);
-      pScan += VecLen;
-      max_vec = aie::max(max_vec, v);
-    }
-  bfloat16 max_val = aie::reduce_max(max_vec);
-  aie::vector<bfloat16, VecLen> max_bcast =
-      aie::broadcast<bfloat16, VecLen>(max_val);
-
-  // Pass 2: store (input - max) into the output buffer (scratch).
-  aie::accum<accfloat, VecLen> max_acc;
-  max_acc.from_vector(max_bcast, 0);
-  bfloat16 *pIn = input_vector;
-  bfloat16 *pShift = output_vector;
-  for (int i = 0; i < N / VecLen; i++)
-    chess_prepare_for_pipelining chess_loop_range(4, ) {
-      aie::vector<bfloat16, VecLen> v = aie::load_v<VecLen>(pIn);
-      pIn += VecLen;
-      aie::accum<accfloat, VecLen> v_acc, diff_acc;
-      v_acc.from_vector(v, 0);
-      diff_acc = sub(v_acc, max_acc);
-      aie::store_v(pShift, diff_acc.template to_vector<bfloat16>());
-      pShift += VecLen;
-    }
-
-  // Pass 3: in-place LUT exp on the shifted values, returns sum.
-  const bfloat16 *__restrict pExpIn = output_vector;
-  bfloat16 *__restrict pExpOut = output_vector;
-  float accum_exp_val = fa_exp_bf16<VecLen>(N, pExpIn, pExpOut);
-
-  // Pass 4: scale by 1 / sum.
+  static_assert(N > 0 && N % VecLen == 0);
+  bfloat16 *pExp = output_vector;
+  float accum_exp_val = exp_bf16<VecLen>(N, input_vector, pExp);
   bfloat16 accum_inv = compute_inv_as_bf16(accum_exp_val);
   bfloat16 *pOut = output_vector;
   for (int i = 0; i < N / VecLen; i++)
@@ -727,21 +683,8 @@ void online_softmax(bfloat16 attention_score[32][32],
 }
 
 void softmax_bf16(const bfloat16 in[4][1024], bfloat16 out[4][1024]) {
-  const int SIZE = 1024;
   for (size_t r = 0; r < 4; r++) {
-    const bfloat16 *__restrict pIn = &in[r][0];
-    bfloat16 *__restrict pExp =
-        &out[r][0]; // Reusing output buffer to buffer intermediate exp results.
-    bfloat16 *__restrict pOut = &out[r][0];
-    float accum_exp_val = exp_bf16<16>(SIZE, pIn, pExp);
-    bfloat16 accum_inv = compute_inv_as_bf16(accum_exp_val);
-    for (unsigned i = 0; i < SIZE / 16 + (SIZE % 16 != 0); i++)
-      chess_prepare_for_pipelining chess_loop_range(4, ) {
-        aie::vector<bfloat16, 16> in_elems = aie::load_v<16>(pOut);
-        aie::accum<accfloat, 16> out_vals = aie::mul(in_elems, accum_inv);
-        aie::store_v(pOut, out_vals.template to_vector<bfloat16>());
-        pOut += 16;
-      }
+    softmax_simple_bf16<1024>(in[r], out[r]);
   }
 }
 

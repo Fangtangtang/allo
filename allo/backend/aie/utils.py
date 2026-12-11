@@ -297,13 +297,46 @@ matmul_external_kernel_config_map = {
         "ctype": ("bfloat16", "bfloat16"),
         "aie2": (4, 8, 4),
         "aie2p": (4, 8, 8),
+        "aie2p_upstream": (8, 8, 8),
     },
     ("bf16", "f32"): {
-        "ctype": ("bfloat16", "bfloat"),
+        "ctype": ("bfloat16", "float"),
         "aie2": (4, 8, 4),
         "aie2p": (4, 8, 8),
+        "aie2p_upstream": (8, 8, 8),
     },
 }
+
+
+def get_matmul_tile_shape(dtypes, lib_dir):
+    config = matmul_external_kernel_config_map[dtypes]
+    if os.getenv("ALLO_EXTERNAL_KERNEL_DIR") is None:
+        return config.get(f"{lib_dir}_upstream", config[lib_dir])
+    return config[lib_dir]
+
+
+def _matmul_scalar_wrapper(dtype, out_dtype, M, K, N, lib_dir):
+    dtypes = (dtype, out_dtype)
+    c_in, c_out = matmul_external_kernel_config_map[dtypes]["ctype"]
+    r, s, t = get_matmul_tile_shape(dtypes, lib_dir)
+    args = f"{c_in}, {dtype}, {c_out}, {out_dtype}, {r}, {s}, {t}"
+    shape = f"{M}x{K}x{N}"
+    scalar = f"matmul_scalar_{dtype}_{out_dtype}"
+    name = f"{scalar}_{shape}"
+    if os.getenv("ALLO_EXTERNAL_KERNEL_DIR") is not None:
+        return name, f"matmul_scalar_c_func({args}, {M}, {K}, {N})\n"
+
+    if dtype == "i4":
+        raise ValueError("i4 matmul requires the Allo AIE2 kernel library.")
+    # MLIR-AIE v1.0 takes dimensions and export names from preprocessor macros.
+    vector = f"matmul_{dtype}_{out_dtype}"
+    return name, (
+        f"#define DIM_M {M}\n#define DIM_K {K}\n#define DIM_N {N}\n"
+        f"#define {scalar} {name}\n#define {vector} {vector}_{shape}\n"
+        f"matmul_scalar_c_func({args})\n"
+        f"#undef {scalar}\n#undef {vector}\n"
+        "#undef DIM_M\n#undef DIM_K\n#undef DIM_N\n"
+    )
 
 
 def inject_external_kernels(
@@ -454,25 +487,9 @@ def inject_external_kernels(
                     if (dtype_a, out_dtype) in matmul_external_kernel_config_map:
                         input_idx.extend([0, 1])
                         output_idx.append(2)
-                        path = os.environ.get("ALLO_EXTERNAL_KERNEL_DIR")
-                        if path is None:
-                            kernel_header += f"#define DIM_M {M}\n"
-                            kernel_header += f"#define DIM_N {N}\n"
-                            kernel_header += f"#define DIM_K {K}\n"
-                            kernel_header += f"#define {dtype_a}_{out_dtype}_ONLY\n"
-                            kernel_name = f"matmul_scalar_{dtype_a}_{out_dtype}"
-                        else:
-                            kernel_name = (
-                                f"matmul_scalar_{dtype_a}_{out_dtype}_{M}x{K}x{N}"
-                            )
-                            ctype = matmul_external_kernel_config_map[
-                                (dtype_a, out_dtype)
-                            ]["ctype"]
-                            m, k, n = matmul_external_kernel_config_map[
-                                (dtype_a, out_dtype)
-                            ][lib_dir]
-                            # scalar version
-                            kernel_code += f"matmul_scalar_c_func({ctype[0]}, {dtype_a}, {ctype[1]}, {out_dtype}, {m}, {k}, {n}, {M}, {K}, {N})\n\n"
+                        kernel_name, kernel_code = _matmul_scalar_wrapper(
+                            dtype_a, out_dtype, M, K, N, lib_dir
+                        )
                         include_src[kernel_name] = '#include "mm.cc"\n'
                         call_builtin = True
                         if not replace_casting:
@@ -728,6 +745,12 @@ def codegen_external_kernels(
                     mm_kernel = re.sub(
                         pattern, f'#include "{lib_dir}/zero.cc"', mm_kernel
                     )
+                # Instantiate only the shape-qualified wrappers emitted below.
+                mm_kernel = (
+                    "#define combos(X)\n"
+                    + mm_kernel
+                    + "\n#undef combos\n#undef DIM_M\n#undef DIM_K\n#undef DIM_N\n"
+                )
             else:
                 with open(
                     f"{path}/mm{"" if lib_dir == "aie2" else f"_{lib_dir}"}.cc",

@@ -1,0 +1,42 @@
+# Copyright Allo authors. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: "Allo AIE (XDNA2) Weekly Test"
+on:
+  schedule:
+    - cron: '0 8 * * 0'
+  workflow_dispatch: {}
+  pull_request:
+    branches: [main]
+    types: [labeled]
+
+jobs:
+  attention:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-aie'
+    runs-on: [aie, xdna2]
+    container:
+      image: shihanfang/allo-ci:aie-v1.0
+      options: "--device /dev/accel/accel0:/dev/accel/accel0 --ulimit memlock=-1"
+    env:
+      NPU2: '1'
+    steps:
+    - name: Install git in container
+      run: |
+        apt-get -y install git
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+    - uses: actions/checkout@v4
+    - name: Build Allo and AIE unit tests
+      shell: bash
+      run: |
+        source activate allo
+        python3 -m pip install -v -e .
+        xrt-smi examine
+        export OMP_NUM_THREADS=128
+        python3 -m pytest --ignore=tests/dataflow/aie/gpt2 tests/dataflow/aie -v
+        unset OMP_NUM_THREADS
+    - name: FlashAttention
+      shell: bash
+      run: |
+        source activate allo
+        xrt-smi examine
+        python3 -m pytest examples/aie/attention.py -v
