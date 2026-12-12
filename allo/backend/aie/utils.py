@@ -326,6 +326,18 @@ def _matmul_scalar_wrapper(dtype, out_dtype, M, K, N, lib_dir):
     if os.getenv("ALLO_EXTERNAL_KERNEL_DIR") is not None:
         return name, f"matmul_scalar_c_func({args}, {M}, {K}, {N})\n"
 
+    # Vectorizable calls also start as scalar wrappers before layout lowering.
+    if (
+        lib_dir == "aie2p"
+        and dtypes == ("bf16", "f32")
+        and (M % (2 * r) or K % s or N % (2 * t))
+    ):
+        raise ValueError(
+            f"Cannot vectorize XDNA2 BF16-to-FP32 matmul {shape}. "
+            "The upstream scalar kernel rounds products to BF16. "
+            "Set ALLO_EXTERNAL_KERNEL_DIR to allo/library/aie/kernels "
+            f"or use M, K, N divisible by {2 * r}, {s}, {2 * t}, respectively."
+        )
     if dtype == "i4":
         raise ValueError("i4 matmul requires the Allo AIE2 kernel library.")
     # MLIR-AIE v1.0 takes dimensions and export names from preprocessor macros.

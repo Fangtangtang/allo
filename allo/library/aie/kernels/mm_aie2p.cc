@@ -50,7 +50,8 @@ static inline void matmul_scalar(T_in *a, T_in *b, T_out *c) {
         } else {
           b_val = b[i + col * colA];
         }
-        running_sum += a_val * b_val;
+        // Widen BF16 inputs before computing an FP32 product.
+        running_sum += static_cast<T_out>(a_val) * static_cast<T_out>(b_val);
       }
       T_out *c_ptr;
       if constexpr (c_row_maj) {
