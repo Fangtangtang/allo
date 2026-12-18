@@ -34,12 +34,15 @@ Both scripts write to the working directory and refuse to overwrite an existing 
 
 XDNA2 whole-array sweep sets `FACTOR=4`. All other runs use the backend default unless you set `FACTOR` in your environment.
 
-Each CSV row records the device, data type, matrix and tile dimensions, compute grid, `arithmetic_intensity_ops_per_byte`, `avg_us`, `gops`, `baseline_supported` and `status`. 
+Each CSV row records the device, data type, matrix and tile dimensions, compute grid, `arithmetic_intensity_ops_per_byte`, `avg_us`, `gops`, `baseline_supported` and `status`.
+`rows` and `cols` describe the physical compute grid. In the partial sweep, `row_num` and `col_num` specify the requested logical grid. For example, Allo maps one physical column of four tiles to a logical $2 \times 2$ grid.
+
+Both sweeps collect timings only. `status=ok` means the case exited successfully and reported a positive average time.
 Failed cases retain their arithmetic intensity and leave both performance fields blank. The sweep continues and exits nonzero if any case fails.
 
 ## Baseline
 
-Run the [MLIR-AIE v1.0 manual whole-array template](https://github.com/Xilinx/mlir-aie/tree/v1.0/programming_examples/basic/matrix_multiplication/whole_array) separately with the same shapes, types, tiles, column count and timing settings.
+Run the [MLIR-AIE v1.0 manual whole-array template](https://github.com/Xilinx/mlir-aie/tree/v1.0/programming_examples/basic/matrix_multiplication/whole_array) separately only for rows with `baseline_supported=True`. Use `cols` for the physical column count and match the shapes, types, tiles and timing settings.
 
 ## Whole Array
 
@@ -134,7 +137,7 @@ In the BF16 panel, the dashed line shows the BFP16 array peak of 58.98 TOP/s. Th
 The [partial-array sweep](sweep_partial.py) runs the same 192 GEMM cases for different compute tile count and I/O configuration. The two Allo configurations differ in which memory and shim tiles they can use.
 
 - **Allo** (`partitioned`) uses only the compute, memory and shim tiles in the selected columns.
-- **Allo (Full I/O)** (`compute_only`) uses the same number of compute tiles and can access all memory and shim tiles on the NPU.
+- **Allo (Full I/O)** (`compute_only`) uses the same number of compute tiles and can access all memory and shim tiles on the NPU. Full I/O can improve performance when the available memory and shim tiles on partition cannot supply data fast enough to keep the compute tiles busy.
 - **MLIR-AIE Template** uses the same column partition as **Allo**.
 
 ### XDNA1
@@ -169,7 +172,34 @@ For this shape, full I/O increases Allo's BF16 throughput by 52% on 4 compute ti
 </p>
 
 
+<details>
+<summary>Why does Allo outperform the template on 4 compute tiles for INT16 and BF16?</summary>
+
+The template's $4 \times 1$ grid uses one channel for four distinct partitions of one input matrix. The channel transfers these partitions in sequence, so a delay in one transfer can stall other compute tiles.
+
+In Allo's logical $2 \times 2$ grid, each DMA channel delivers only two distinct partitions, each shared by two compute tiles. Data transfer remains a bottleneck, but fewer serialized transfers mean fewer pipeline bubbles.
+
+</details>
 
 ### XDNA2
 
-On XDNA2, the sweep uses 1, 2 or 4 columns for 4, 8 or 16 compute tiles, respectively. With full I/O, Allo can use the memory and shim tiles in all eight columns for each compute grid.
+On XDNA2, one, two and four columns provide 4, 8 and 16 compute tiles, respectively.
+Allo uses logical grids of $2 \times 2$, $4 \times 2$ and $4 \times 4$ for these configurations.
+With full I/O, Allo can use the memory and shim tiles in all eight columns for each compute grid.
+
+The plots omit the full I/O curves for 4 tiles because the sweep lacks successful measurements at some arithmetic intensities (due to [timeouts with 4 compute tiles and full I/O](#known-bug-to-fix)).
+
+<p align="center">
+  <img src="figures/partial_array_xdna2_i16.png" width="100%" alt="INT16 GEMM throughput by arithmetic intensity for 4, 8 and 16 compute tiles on XDNA2">
+</p>
+
+<p align="center">
+  <img src="figures/partial_array_xdna2_i8.png" width="100%" alt="INT8 GEMM throughput by arithmetic intensity for 4, 8 and 16 compute tiles on XDNA2">
+</p>
+
+<p align="center">
+  <img src="figures/partial_array_xdna2_bf16.png" width="100%" alt="BF16 GEMM throughput by arithmetic intensity for 4, 8 and 16 compute tiles on XDNA2">
+</p>
+
+#### Known bug to fix
+1. **GEMM timeouts with four compute tiles and full I/O**: In the XDNA2 partial-array sweep, mapping GEMM on 4 compute tiles as a 2 × 2 grid (`row_num=2`, `col_num=2`) on the full `npu2` device may hang on some configurations.
